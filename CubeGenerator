@@ -1,0 +1,127 @@
+using UnityEngine;
+using System.Collections.Generic;
+
+public class CubeGenerator : MonoBehaviour
+{
+    [SerializeField] GameObject blockPrefab;
+    [SerializeField] private Transform CubeAnchor;
+    [SerializeField] private int size = 3;
+    public int Size => size;
+
+    [Header("Materials: White, Yellow, Red, Orange, Blue, Green")]
+    [SerializeField] Material[] mats = new Material[6];
+
+    public Color InitialDominantColor { get; private set; }
+
+    void Start()
+    {
+        float offset = (size - 1) / 2f;
+
+        for (int x = 0; x < size; x++)
+        {
+            for (int y = 0; y < size; y++)
+            {
+                for (int z = 0; z < size; z++)
+                {
+                    Vector3 pos = new Vector3(x - offset, y - offset, z - offset);
+                    GameObject block = Instantiate(blockPrefab, pos, Quaternion.identity);
+                    block.transform.parent = CubeAnchor;
+                    ApplyColors(block, x, y, z, size);
+                }
+            }
+        }
+
+        
+        InitialDominantColor = DetermineInitialDominantColor();
+        string hex = ColorUtility.ToHtmlStringRGB(InitialDominantColor);
+
+        CubeController controller = FindFirstObjectByType<CubeController>();
+        if (controller != null) controller.InitializeCorrectStates();
+    }
+
+    Color DetermineInitialDominantColor()
+    {
+        Dictionary<string, int> counts = new Dictionary<string, int>();
+        Vector3[] normals = { Vector3.forward, Vector3.back, Vector3.up, Vector3.down, Vector3.right, Vector3.left };
+
+        foreach (Vector3 n in normals)
+        {
+            List<GameObject> surfaceBlocks = GetBlocksOnFace(n);
+            foreach (GameObject b in surfaceBlocks)
+            {
+                Color faceColor = GetFaceColor(b, n);
+                string hex = ColorUtility.ToHtmlStringRGB(faceColor);
+
+               
+                if (hex == "808080" || hex == "000000") continue;
+
+                if (counts.ContainsKey(hex)) counts[hex]++;
+                else counts[hex] = 1;
+            }
+        }
+
+        
+        List<string> hexPriority = new List<string> { "FF0000", "0000FF", "FFFF00", "00FF00", "FF8000", "FFFFFF" };
+        string maxHex = "FFFFFF";
+        int maxCount = -1;
+
+        foreach (var kvp in counts)
+        {
+            if (kvp.Value > maxCount)
+            {
+                maxCount = kvp.Value;
+                maxHex = kvp.Key;
+            }
+            else if (kvp.Value == maxCount)
+            {
+                if (hexPriority.IndexOf(kvp.Key) < hexPriority.IndexOf(maxHex)) maxHex = kvp.Key;
+            }
+        }
+
+        ColorUtility.TryParseHtmlString("#" + maxHex, out Color resultColor);
+        return resultColor;
+    }
+
+    private List<GameObject> GetBlocksOnFace(Vector3 n)
+    {
+        List<GameObject> bl = new List<GameObject>(); float off = (size - 1) / 2f;
+        foreach (Transform t in CubeAnchor)
+            if (t != CubeAnchor && Mathf.Abs(Vector3.Dot(t.localPosition, n) - off) < 0.1f) bl.Add(t.gameObject);
+        return bl;
+    }
+
+    private Color GetFaceColor(GameObject b, Vector3 n)
+    {
+        Vector3 ln = b.transform.InverseTransformDirection(n);
+        foreach (Transform f in b.transform)
+            if (Vector3.Dot(f.localPosition.normalized, ln) > 0.9f)
+            {
+                Renderer r = f.GetComponent<Renderer>();
+                return r != null ? r.material.color : Color.black;
+            }
+        return Color.black;
+    }
+
+    void ApplyColors(GameObject block, int x, int y, int z, int size)
+    {
+        int max = size - 1;
+        SetFaceColor(block, "Front", z == 0 ? GetRandomMat() : null);
+        SetFaceColor(block, "Back", z == max ? GetRandomMat() : null);
+        SetFaceColor(block, "Top", y == max ? GetRandomMat() : null);
+        SetFaceColor(block, "Bottom", y == 0 ? GetRandomMat() : null);
+        SetFaceColor(block, "Right", x == max ? GetRandomMat() : null);
+        SetFaceColor(block, "Left", x == 0 ? GetRandomMat() : null);
+    }
+
+    Material GetRandomMat()
+    {
+        if (mats == null || mats.Length == 0) return null;
+        return mats[Random.Range(0, mats.Length)];
+    }
+
+    void SetFaceColor(GameObject block, string faceName, Material mat)
+    {
+        Transform face = block.transform.Find(faceName);
+        if (face != null && mat != null) face.GetComponent<Renderer>().material = mat;
+    }
+}
