@@ -1,0 +1,377 @@
+using UnityEngine;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine.EventSystems;
+
+public class CubeController : MonoBehaviour
+{
+    [SerializeField] private Transform cubeAnchor;
+    [SerializeField] private CubeGenerator generator;
+    [SerializeField] private float rotationSpeed = 0.5f;
+    [SerializeField] private TMPro.TMP_Text outputText;
+
+    private int cubeSize;
+    private bool isRotatingCube = false;
+    private bool isRotatingLayer = false;
+    private bool isShuffling = false;
+    private bool isDefuseReady = false;
+
+    private Vector3 startMousePos;
+    private GameObject hitBlock;
+    private Vector3 hitNormalWorld;
+    private Color bombKeyColor;
+
+    private Dictionary<Transform, (Vector3 pos, Quaternion rot)> correctStates = new Dictionary<Transform, (Vector3 pos, Quaternion rot)>();
+
+    void Start()
+    {
+        if (generator != null)
+        {
+            cubeSize = generator.Size;
+            StartCoroutine(WaitAndSetKeyColor());
+        }
+    }
+
+    IEnumerator WaitAndSetKeyColor()
+    {
+        yield return new WaitForEndOfFrame();
+        bombKeyColor = generator.InitialDominantColor;
+        string colorName = GetColorName(bombKeyColor);
+        Debug.Log($"<color=cyan>【解除キーがロックされました】: {colorName}</color>");
+    }
+
+    public void InitializeCorrectStates()
+    {
+        correctStates.Clear();
+        foreach (Transform block in cubeAnchor)
+        {
+            correctStates[block] = (block.localPosition, block.localRotation);
+        }
+    }
+
+    void Update()
+    {
+        if (isShuffling) return;
+
+        if (Input.GetMouseButtonDown(0))
+        {
+            if (EventSystem.current.IsPointerOverGameObject()) return;
+            Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
+            if (Physics.Raycast(ray, out RaycastHit hit))
+            {
+                isRotatingLayer = true;
+                hitBlock = hit.transform.gameObject;
+                hitNormalWorld = hit.normal;
+                startMousePos = Input.mousePosition;
+            }
+            else
+            {
+                isRotatingCube = true;
+            }
+        }
+
+        if (isRotatingCube)
+        {
+            float mouseX = Input.GetAxis("Mouse X");
+            float mouseY = Input.GetAxis("Mouse Y");
+            cubeAnchor.Rotate(Vector3.up, -mouseX * rotationSpeed * 100, Space.World);
+            cubeAnchor.Rotate(Vector3.right, mouseY * rotationSpeed * 100, Space.World);
+        }
+
+        if (Input.GetMouseButtonUp(0))
+        {
+            Vector3 dragVector = Input.mousePosition - startMousePos;
+
+            if (isRotatingLayer && dragVector.magnitude < 20f && hitBlock != null)
+            {
+                ProcessFaceClick(hitBlock, hitNormalWorld);
+            }
+            else if (isRotatingLayer && hitBlock != null)
+            {
+                ProcessLayerRotation(dragVector);
+            }
+
+            isRotatingCube = false;
+            isRotatingLayer = false;
+            hitBlock = null;
+        }
+    }
+
+    private void ProcessFaceClick(GameObject targetBlock, Vector3 normalWorld)
+    {
+        Vector3 localNormal = targetBlock.transform.InverseTransformDirection(normalWorld);
+        Transform closestFace = null;
+        float maxDot = -1f;
+
+        foreach (Transform face in targetBlock.transform)
+        {
+            float dot = Vector3.Dot(face.localPosition.normalized, localNormal);
+            if (dot > maxDot) { maxDot = dot; closestFace = face; }
+        }
+
+        if (closestFace != null) ChangeFaceColor(closestFace.gameObject);
+    }
+
+    private void ChangeFaceColor(GameObject faceObj)
+    {
+        Renderer ren = faceObj.GetComponent<Renderer>();
+        string hex = ColorUtility.ToHtmlStringRGB(ren.material.color);
+        Color nextColor;
+        if (hex == "FFFFFF") ColorUtility.TryParseHtmlString("#FF0000", out nextColor);
+        else if (hex == "FF0000") ColorUtility.TryParseHtmlString("#0000FF", out nextColor);
+        else if (hex == "0000FF") ColorUtility.TryParseHtmlString("#FFFF00", out nextColor);
+        else if (hex == "FFFF00") ColorUtility.TryParseHtmlString("#00FF00", out nextColor);
+        else if (hex == "00FF00") ColorUtility.TryParseHtmlString("#FF8000", out nextColor);
+        else ColorUtility.TryParseHtmlString("#FFFFFF", out nextColor);
+
+        ren.material.color = nextColor;
+        CheckStatus();
+    }
+
+    private bool IsColorClose(Color a, Color b) => Vector4.Distance(a, b) < 0.1f;
+
+    private void ProcessLayerRotation(Vector3 dragVector)
+    {
+        
+
+        Vector3 worldDragDir = Camera.main.transform.TransformDirection(new Vector3(dragVector.x, dragVector.y, 0).normalized);
+
+        Vector3 rotAxisWorld = Vector3.Cross(hitNormalWorld, worldDragDir).normalized;
+
+        Vector3 localAxisRaw = cubeAnchor.InverseTransformDirection(rotAxisWorld);
+
+        Vector3 localAxis = GetClosestLocalAxis(localAxisRaw);
+
+        float angle = 90f;
+
+        StartCoroutine(RotateLayerCoroutine(localAxis, hitBlock.transform.localPosition, 0.2f, angle));
+    }
+
+    IEnumerator RotateLayerCoroutine(Vector3 localAxis, Vector3 localHitPos, float duration, float angle)
+    {
+        
+
+        isRotatingLayer = true;
+        GameObject rotGroup = new GameObject("TempGroup");
+        rotGroup.transform.SetParent(cubeAnchor);
+        rotGroup.transform.localPosition = Vector3.zero;
+        rotGroup.transform.localRotation = Quaternion.identity;
+
+        float targetPos = Vector3.Dot(localHitPos, localAxis);
+        List<Transform> children = new List<Transform>();
+        foreach (Transform t in cubeAnchor) if (t != rotGroup.transform) children.Add(t);
+
+        foreach (Transform block in children)
+        {
+            float blockPos = Vector3.Dot(block.localPosition, localAxis);
+            if (Mathf.Abs(blockPos - targetPos) < 0.1f) block.SetParent(rotGroup.transform);
+        }
+
+        float elapsed = 0f;
+        Quaternion startRot = rotGroup.transform.localRotation;
+        Quaternion endRot = Quaternion.AngleAxis(angle, localAxis) * startRot;
+
+        while (elapsed < duration)
+        {
+            rotGroup.transform.localRotation = Quaternion.Lerp(startRot, endRot, elapsed / duration);
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+        rotGroup.transform.localRotation = endRot;
+
+        for (int i = rotGroup.transform.childCount - 1; i >= 0; i--)
+        {
+            Transform c = rotGroup.transform.GetChild(i);
+            c.SetParent(cubeAnchor);
+            c.localPosition = SnapToGrid(c.localPosition);
+            c.localRotation = Quaternion.Euler(SnapToAngle(c.localEulerAngles));
+        }
+
+        Destroy(rotGroup);
+
+        
+
+        CheckBombDefusal(localAxis, angle);
+        isRotatingLayer = false;
+    }
+
+    private void CheckStatus()
+    {
+        string keyName = GetColorName(bombKeyColor);
+
+        if (CheckIfSpecificFaceUnified(bombKeyColor))
+        {
+            isDefuseReady = true; 
+            Debug.Log($"<color=yellow>【解除準備完了】解除キー（{keyName}）の一面同期を確認！あとは回すだけ！</color>");
+        }
+        else
+        {
+            isDefuseReady = false; 
+            
+        }
+    }
+    
+    private void CheckBombDefusal(Vector3 axis, float angle)
+    {
+        
+        bool isStillUnified = CheckIfSpecificFaceUnified(bombKeyColor);
+
+
+        if (isDefuseReady && Mathf.Abs(angle) > 80f && isStillUnified)
+        {
+            if (outputText != null) outputText.text = "BOMB DEFUSED!";
+            Debug.Log("<color=red>【BOMB DEFUSED!】解除成功！揃えた面を崩さずに回せました！</color>");
+            GameManager gm = FindFirstObjectByType<GameManager>();
+            if (gm != null)
+            {
+                gm.GameClear();
+            }
+        }
+        else if (isDefuseReady && Mathf.Abs(angle) > 80f && !isStillUnified)
+        {
+            Debug.Log("<color=orange>【警告】回したことで揃っていた面が崩れてしまいました！</color>");
+            isDefuseReady = false;
+        }
+
+        CheckStatus();
+    }
+    private Color GetMostFrequentColor()
+    {
+        Dictionary<string, int> counts = new Dictionary<string, int>();
+        Vector3[] normals = { Vector3.forward, Vector3.back, Vector3.up, Vector3.down, Vector3.right, Vector3.left };
+        foreach (Vector3 n in normals)
+        {
+            foreach (GameObject b in GetBlocksOnFace(n))
+            {
+                string hex = ColorUtility.ToHtmlStringRGB(GetFaceColor(b, n));
+                if (counts.ContainsKey(hex)) counts[hex]++; else counts[hex] = 1;
+            }
+        }
+        string maxH = ""; int max = -1;
+        foreach (var kvp in counts) { if (kvp.Value > max) { max = kvp.Value; maxH = kvp.Key; } }
+        ColorUtility.TryParseHtmlString("#" + maxH, out Color res); return res;
+    }
+
+    private bool CheckIfSpecificFaceUnified(Color targetColor)
+    {
+       
+        string targetHex = ColorUtility.ToHtmlStringRGB(targetColor);
+        Vector3[] normals = { Vector3.forward, Vector3.back, Vector3.up, Vector3.down, Vector3.right, Vector3.left };
+
+        foreach (Vector3 n in normals)
+        {
+            List<GameObject> blocks = GetBlocksOnFace(n);
+
+            
+            if (blocks.Count != 9) continue;
+
+            bool allNineMatch = true;
+            int matchCount = 0; 
+
+            foreach (GameObject b in blocks)
+            {
+                Color faceColor = GetFaceColor(b, n);
+                string faceHex = ColorUtility.ToHtmlStringRGB(faceColor);
+
+                
+                if (faceHex != targetHex)
+                {
+                    allNineMatch = false;
+                   
+                    break;
+                }
+                matchCount++;
+            }
+
+            
+            if (allNineMatch)
+            {
+                return true;
+            }
+            else
+            {
+               
+                if (matchCount > 0)
+                {
+                   return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private List<GameObject> GetBlocksOnFace(Vector3 n)
+    {
+        List<GameObject> bl = new List<GameObject>(); float off = (cubeSize - 1) / 2f;
+        foreach (Transform t in cubeAnchor) if (t != cubeAnchor && Mathf.Abs(Vector3.Dot(t.localPosition, n) - off) < 0.1f) bl.Add(t.gameObject);
+        return bl;
+    }
+
+    private Color GetFaceColor(GameObject b, Vector3 n)
+    {
+        
+        Vector3 ln = Quaternion.Inverse(b.transform.localRotation) * n;
+
+        foreach (Transform f in b.transform)
+        {
+           
+            if (Vector3.Dot(f.localPosition.normalized, ln) > 0.9f)
+            {
+                Renderer r = f.GetComponent<Renderer>();
+                return r != null ? r.material.color : Color.black;
+            }
+        }
+        return Color.black; 
+    }
+
+    private Vector3 GetClosestLocalAxis(Vector3 v)
+    {
+        float x = Mathf.Abs(v.x); float y = Mathf.Abs(v.y); float z = Mathf.Abs(v.z);
+        if (x > y && x > z) return new Vector3(Mathf.Sign(v.x), 0, 0);
+        if (y > x && y > z) return new Vector3(0, Mathf.Sign(v.y), 0);
+        return new Vector3(0, 0, Mathf.Sign(v.z));
+    }
+    private Vector3 SnapToGrid(Vector3 v) => new Vector3(Mathf.Round(v.x * 2f) / 2f, Mathf.Round(v.y * 2f) / 2f, Mathf.Round(v.z * 2f) / 2f);
+    private Vector3 SnapToAngle(Vector3 v) => new Vector3(Mathf.Round(v.x / 90f) * 90f, Mathf.Round(v.y / 90f) * 90f, Mathf.Round(v.z / 90f) * 90f);
+    
+    private string GetColorName(Color c)
+    {
+        string hex = ColorUtility.ToHtmlStringRGB(c);
+
+        switch (hex)
+        {
+            case "FF0000": return "Red";
+            case "0000FF": return "Blue";
+            case "FFFF00": return "Yellow";
+            case "00FF00": return "Green";
+            case "FF8000": return "Orange";
+            case "FFFFFF": return "White";
+            default: return "Unknown (" + hex + ")"; 
+        }
+    }
+    
+    public void ExplodeCube()
+    {
+        
+        Vector3 explosionCenter = cubeAnchor.position; 
+
+       
+        for (int i = cubeAnchor.childCount - 1; i >= 0; i--)
+        {
+            Transform block = cubeAnchor.GetChild(i);
+
+           
+            Rigidbody rb = block.GetComponent<Rigidbody>(); 
+            if (rb == null)
+            {
+                rb = block.gameObject.AddComponent<Rigidbody>(); 
+            }
+
+            
+            block.SetParent(null); 
+
+            
+            rb.AddExplosionForce(1000f, explosionCenter, 20f, 10f); 
+        }
+    }
+}
